@@ -4,7 +4,7 @@ q = [q1; q2];
 q_dot = [q1_dot; q2_dot];
 
 % --- Call your existing symbolic helpers ---
-M_sym = get_M(q1, q2, l1, l2, m2, m6);         % symbolic mass matrix
+M_sym = get_M(q1, q2, l1, l2, m2, m6);         % symbolic mass matrix       
 C_sym = get_C(m6, q1, q2, q1_dot);            % symbolic Coriolis matrix
 
 % --- Construct Jm symbolically ---
