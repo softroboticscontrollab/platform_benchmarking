@@ -30,7 +30,8 @@ tmax = 20;
 dt = 0.0001;
 
 % Control update period [s]
-dt_control = 0.1;
+dt_control = dt;                  % idealized simulation 
+%dt_control = 0.1;                  % hardware-representative simulation
 
 % Plotting frequency [Hz]
 plot_freq = 1000;
@@ -58,7 +59,14 @@ control_mode = 0;
 % 2: Constant equilibrium pose, variable stiffness
 % 3: Continuous actuation and stiffness trajectories
 
-trajectory_type = 1;
+trajectory_type = 3;
+
+% Direction of Movement: 
+%
+% +1: Positive Bending 
+% -1: Negative Bending 
+
+c.realizable_direction = 1;
 
 %% ========================================================================
 % EXPERIMENTAL CALIBRATION DATASETS
@@ -83,6 +91,13 @@ c.variable_stiffness = [true;
 
 c.calibration_files = {filename_limb1;
                        filename_limb2};
+
+%% Calibration options
+
+fit_alpha = [false;false];
+
+c.alpha = [1 -1  0  0;
+           0  0  1 -1];
 
 %% ========================================================================
 % PCC MODEL PARAMETERS
@@ -166,15 +181,19 @@ for limb = 1:2
         % Identify linear coefficients
 
         [b,calibration{limb}] = ...
-            calibration_softLM(filename,limb);
-
-        % Corresponding pressure channels
-
-        pressure_idx = 2*limb-1:2*limb;
-
-        % Populate equilibrium mapping matrix
-
-        c.B(limb,pressure_idx) = b(:).';
+                calibration_softLM( ...
+                    filename,limb,c,fit_alpha(limb));
+            
+        pressure_indices = (2*limb-1):(2*limb);
+            
+        c.B(limb,pressure_indices) = b(:).';
+            
+            if calibration{limb}.alpha_fitted
+            
+                c.alpha(limb,pressure_indices) = ...
+                    calibration{limb}.alpha(:).';
+            
+            end
 
     end
 
@@ -277,8 +296,7 @@ c.v_constant = [60; c.k2*q2_eq];
 % Constant equilibrium pose, variable stiffness
 % -------------------------------------------------------------------------
 
-c.q_eq_des = deg2rad([30;
-                       0]);
+c.q_eq_des = [deg2rad(30); q2_eq];
 
 % -------------------------------------------------------------------------
 % Stepwise stiffness parameters for trajectories 1 and 2
@@ -287,8 +305,7 @@ c.q_eq_des = deg2rad([30;
 % Each row corresponds to a limb.
 % Each column corresponds to a stiffness plateau.
 
-c.z_step_values = [100, 150, 200, 250;
-                   c.k2, c.k2, c.k2, c.k2];
+c.z_step_values = [100, 150, 200, 250; c.k2, c.k2, c.k2, c.k2];
 
 % Duration of each stiffness plateau [s]
 
@@ -299,34 +316,26 @@ c.z_step_duration = 5;
 % Continuous generalized actuation
 % -------------------------------------------------------------------------
 
-c.v_amplitude = [80;
-                 100];
+c.v_amplitude = [40; 30];
 
-c.v_period = [20;
-              10];
+c.v_period = [20; 10];
 
-c.v_offset = [0;
-              0];
+c.v_offset = [60; 50];
 
-c.v_phase = [0;
-             0];
+c.v_phase = [0; 0];
 
 % -------------------------------------------------------------------------
 % Trajectory 3:
 % Continuous stiffness
 % -------------------------------------------------------------------------
 
-c.z_nominal = [c.k1;
-               c.k2];
+c.z_nominal = [c.k1; c.k2];
 
-c.z_amplitude = [40;
-                  0];
+c.z_amplitude = [75; 0];
 
-c.z_period = [10;
-              10];
+c.z_period = [10; 10];
 
-c.z_phase = [0;
-             0];
+c.z_phase = [0; 0];
 
 %% ========================================================================
 % CONSTANT STIFFNESS EQUALITY CONSTRAINTS
@@ -373,24 +382,79 @@ theta2_0 = 0.01;
 dottheta1_0 = 0;
 dottheta2_0 = 0;
 
-% x0 = [theta1_0;
-%       theta2_0;
-%       dottheta1_0;
-%       dottheta2_0];
-
 x0 = [theta1_0;
-      q2_eq;
+      theta2_0;
       dottheta1_0;
       dottheta2_0];
+% 
+% x0 = [theta1_0;
+%       q2_eq;
+%       dottheta1_0;
+%       dottheta2_0];
 
 % For trajectory 2, initialize at the desired equilibrium
 % configuration to verify that the pose remains constant
 % while stiffness changes.
 
-if trajectory_type == 2
+%% Realizable nominal trajectory parameters
 
-    x0 = [c.q_eq_des;
-          zeros(2,1)];
+feasibility = load( ...
+    'environment_feasibilityLM_results.mat', ...
+    'convex','q2_fixed');
+
+c.convex = feasibility.convex;
+
+% Simulation duration
+c.realizable_duration = tmax;
+
+% Stepwise trajectory parameters
+c.z_step_duration = 5;
+c.realizable_num_steps = 4;
+
+% Fraction of available stiffness authority
+c.realizable_rho_max = 0.95;
+
+% Initial equilibrium configuration of limb 2
+c.realizable_q2_fixed = feasibility.q2_fixed;
+
+% Provisional target for limb 2
+c.realizable_q2_target = deg2rad(30);
+
+% Provisional pressure limit for uncalibrated limb
+c.realizable_p_max = 200;
+
+% Enable variable stiffness for characterized limbs
+c.variable_stiffness = ...
+    ~cellfun(@isempty,c.convex(:));
+
+c.z_constant = [c.k1;c.k2];
+
+B = c.convex{1};
+
+sigma = c.realizable_direction;
+
+switch c.trajectory_type
+
+    case 1
+
+        x0 = [sigma*B.q_min;
+              c.realizable_q2_fixed;
+              0;
+              0];
+
+    case 2
+
+        x0 = [sigma*B.q_contact;
+              c.realizable_q2_fixed;
+              0;
+              0];
+
+    case 3
+
+        x0 = [sigma*B.q_min;
+              c.realizable_q2_fixed;
+              0;
+              0];
 
 end
 
@@ -506,7 +570,7 @@ for k = 1:n
 
         % Generate nominal control input
 
-        w_nom = w_nominal_trajectoryLM(t,c);
+        w_nom = w_nominal_trajectoryLM_realizable(t,c);
 
         % Select control mode
 
@@ -1158,6 +1222,170 @@ simulation_results.H = H;
 simulation_results.h = h;
 
 simulation_results.V = V;
+
+%% ========================================================================
+% RECONSTRUCT CHAMBER PRESSURES
+% =========================================================================
+
+% Pressure limits [hPa]
+p_min = 0;
+p_max = 200;
+
+% Initialize pressure trajectory
+p_traj = zeros(4,length(t_vec_sim));
+
+for limb = 1:2
+
+    % Chamber indices for current limb
+    idx = (2*limb-1):(2*limb);
+
+    if c.variable_stiffness(limb)
+
+        %% Characterized limb: inverse input transformation
+
+        B = c.convex{limb};
+
+        for k = 1:length(t_vec_sim)
+
+            v_i = v_traj(limb,k);
+            z_i = z_traj(limb,k);
+
+            % Reconstruct pressures using reference mapping
+            p = B.map.L*[abs(v_i);
+                         abs(v_i)/z_i];
+
+            % Swap antagonistic chambers if the commanded
+            % direction differs from the reference direction
+            if sign(v_i) ~= B.map.sigma
+
+                p = flipud(p);
+
+            end
+
+            p_traj(idx,k) = p;
+
+        end
+
+    else
+
+        %% Uncharacterized limb: differential actuation
+
+        p_traj(idx(1),:) = max( v_traj(limb,:),0);
+        p_traj(idx(2),:) = max(-v_traj(limb,:),0);
+
+    end
+
+end
+
+%% ========================================================================
+% VERIFY CHAMBER PRESSURE LIMITS
+% =========================================================================
+
+pressure_tol = 1e-6;
+
+if any(~isfinite(p_traj(:)))
+
+    warning('Nonfinite reconstructed chamber pressures.');
+
+end
+
+if any(p_traj(:) < p_min-pressure_tol) || ...
+   any(p_traj(:) > p_max+pressure_tol)
+
+    warning('Reconstructed chamber pressures exceed limits.');
+
+end
+
+%% ========================================================================
+% PLOT CHAMBER PRESSURE TRAJECTORIES
+% =========================================================================
+
+figure('Name','LM Chamber Pressure Trajectories', ...
+       'Color','w');
+
+tiledlayout(2,1, ...
+    'TileSpacing','compact', ...
+    'Padding','compact');
+
+%% Limb 1 chamber pressures
+
+ax1 = nexttile;
+
+hold on;
+
+plot(t_vec_sim,p_traj(1,:), ...
+    'LineWidth',1.5, ...
+    'DisplayName','$p_1^+$');
+
+plot(t_vec_sim,p_traj(2,:), ...
+    'LineWidth',1.5, ...
+    'DisplayName','$p_1^-$');
+
+yline(p_max,'k--', ...
+    'LineWidth',1.0, ...
+    'HandleVisibility','off');
+
+yline(p_min,'k--', ...
+    'LineWidth',1.0, ...
+    'HandleVisibility','off');
+
+title('Limb 1 Chamber Pressures');
+
+ylabel('$p$ (hPa)', ...
+    'Interpreter','latex');
+
+legend('Location','best', ...
+       'Interpreter','latex');
+
+grid on;
+
+xlim([0 t_vec_sim(end)]);
+
+ylim([min(-10,min(p_traj(1:2,:),[],'all')-10), ...
+      max(210,max(p_traj(1:2,:),[],'all')+10)]);
+
+%% Limb 2 chamber pressures
+
+ax2 = nexttile;
+
+hold on;
+
+plot(t_vec_sim,p_traj(3,:), ...
+    'LineWidth',1.5, ...
+    'DisplayName','$p_2^+$');
+
+plot(t_vec_sim,p_traj(4,:), ...
+    'LineWidth',1.5, ...
+    'DisplayName','$p_2^-$');
+
+yline(p_max,'k--', ...
+    'LineWidth',1.0, ...
+    'HandleVisibility','off');
+
+yline(p_min,'k--', ...
+    'LineWidth',1.0, ...
+    'HandleVisibility','off');
+
+title('Limb 2 Chamber Pressures');
+
+xlabel('Time (s)');
+
+ylabel('$p$ (hPa)', ...
+    'Interpreter','latex');
+
+legend('Location','best', ...
+       'Interpreter','latex');
+
+grid on;
+
+xlim([0 t_vec_sim(end)]);
+
+ylim([min(-10,min(p_traj(3:4,:),[],'all')-10), ...
+      max(210,max(p_traj(3:4,:),[],'all')+10)]);
+
+%% Link time axes
+
+linkaxes([ax1 ax2],'x');
 
 %% ========================================================================
 % OPTIONAL: SAVE SIMULATION RESULTS
